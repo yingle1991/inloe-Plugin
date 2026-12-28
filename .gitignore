@@ -1,0 +1,7 @@
+node_modules/
+lib/
+dist/
+.test-dist/
+*.log
+.DS_Store
+gateway/data/

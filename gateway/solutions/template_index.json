@@ -1,0 +1,349 @@
+[
+  {
+    "template_id": "legal_contract_assistant",
+    "name": "企业法律合同审查助手",
+    "industry": "法律 / 合同 / 合规",
+    "difficulty": "中",
+    "recommended_for": [
+      "企业法务",
+      "中小企业",
+      "律师团队",
+      "销售合同管理人员"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "帮我审查这份采购合同有哪些风险。",
+      "这个违约责任条款对我方是否不利？",
+      "劳动合同必须包含哪些内容？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "hr_employee_service_assistant",
+    "name": "HR 员工服务与人才数据助手",
+    "industry": "人力资源 / 行政 / 员工服务 / 人才数据",
+    "difficulty": "中",
+    "recommended_for": [
+      "企业 HR",
+      "行政团队",
+      "人事共享服务中心",
+      "组织与人才发展团队"
+    ],
+    "includes": [
+      "知识库（7 篇本地文档，知识库优先层）",
+      "智能体",
+      "Skills",
+      "EvoOntology HR 本体语义层（数据下钻前必用）",
+      "HR 结构化只读下钻（画像 / 推荐 / 储备优先）",
+      "HR 只读 SQL 兜底（单条 SELECT/WITH）",
+      "推荐问题",
+      "演示脚本",
+      "工作流"
+    ],
+    "demo_questions": [
+      "年假怎么计算？",
+      "报销需要哪些票据？",
+      "财务核算专员适合哪些推荐人选？请说明评分构成。",
+      "财务管理部门正职的后备梯队 R/S 分层健康度如何？",
+      "高级技师和首席技师的技能等级人员主要分布在哪些行业和岗位？",
+      "岗位说明书文档能和 POS_Z 岗位表直接关联吗？",
+      "员工人才画像包含哪些内容？查询时需要注意哪些数据口径？",
+      "中控操作员岗位推荐评分与管理岗有什么差异？"
+    ],
+    "install_minutes": 3,
+    "version": "2.1.0"
+  },
+  {
+    "template_id": "ecommerce_after_sales_assistant",
+    "name": "电商售后客服助手",
+    "industry": "电商 / 客服 / 售后",
+    "difficulty": "低",
+    "recommended_for": [
+      "电商商家",
+      "客服团队",
+      "售后团队"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "商品支持七天无理由退货吗？",
+      "收到商品破损怎么办？",
+      "物流显示签收但客户没收到怎么办？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "sales_enablement_assistant",
+    "name": "销售作战助手",
+    "industry": "销售 / ToB 增长 / 渠道",
+    "difficulty": "低",
+    "recommended_for": [
+      "销售团队",
+      "销售主管",
+      "ToB 企业",
+      "渠道团队"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "客户嫌价格贵怎么回复？",
+      "帮我写一段微信销售话术。",
+      "我们产品和竞品有什么区别？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "finance_tax_compliance_assistant",
+    "name": "财税合规助手",
+    "industry": "财务 / 税务 / 报销合规",
+    "difficulty": "中",
+    "recommended_for": [
+      "财务",
+      "会计",
+      "企业老板",
+      "行政报销人员"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "普票和专票有什么区别？",
+      "哪些费用可以报销？",
+      "发票抬头开错了怎么办？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "medical_in_hospital_service_assistant",
+    "name": "医疗院内服务助手",
+    "industry": "医疗 / 院内服务 / 导诊",
+    "difficulty": "中",
+    "recommended_for": [
+      "医院",
+      "体检中心",
+      "科室运营",
+      "导诊服务台"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "初诊患者怎么挂号？",
+      "住院需要准备哪些材料？",
+      "检验报告多久出来？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "park_government_service_assistant",
+    "name": "政企园区办事助手",
+    "industry": "园区 / 企业服务 / 政企办事",
+    "difficulty": "中",
+    "recommended_for": [
+      "产业园",
+      "企业服务中心",
+      "招商运营团队",
+      "企业服务公司"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "企业入驻园区需要哪些材料？",
+      "申请补贴需要满足什么条件？",
+      "人才公寓怎么申请？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "education_course_consultant_assistant",
+    "name": "教育培训课程顾问助手",
+    "industry": "教育 / 培训 / 课程咨询",
+    "difficulty": "低",
+    "recommended_for": [
+      "培训机构",
+      "在线教育",
+      "学校",
+      "课程销售团队"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "这个课程适合零基础吗？",
+      "报名后可以退费吗？",
+      "课程有效期多久？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "property_service_assistant",
+    "name": "物业服务助手",
+    "industry": "物业 / 园区服务 / 地产客服",
+    "difficulty": "低",
+    "recommended_for": [
+      "物业公司",
+      "园区物业",
+      "地产客服",
+      "社区运营团队"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "水管漏水怎么报修？",
+      "装修需要办理什么手续？",
+      "停车位怎么申请？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "manufacturing_quality_assistant",
+    "name": "制造质量管理助手",
+    "industry": "制造 / 质量管理 / 生产运营",
+    "difficulty": "中",
+    "recommended_for": [
+      "制造企业",
+      "质量部门",
+      "生产管理",
+      "工厂运营"
+    ],
+    "includes": [
+      "知识库",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本"
+    ],
+    "demo_questions": [
+      "出现批量不良应该怎么处理？",
+      "8D 报告怎么写？",
+      "首件检验需要检查哪些内容？"
+    ],
+    "install_minutes": 3
+  },
+  {
+    "template_id": "info_company_ops_manager_assistant",
+    "name": "数科/信息公司经理经营分析助手",
+    "industry": "数字科技 / 信息技术 / 企业经营分析",
+    "difficulty": "中",
+    "recommended_for": [
+      "数科/信息公司经理",
+      "经营分析人员",
+      "财务与业务管理人员"
+    ],
+    "includes": [
+      "绑定千帆知识库（单库限定）",
+      "绑定自有只读履约台账（优先下钻）",
+      "可选千帆数据库（兜底下钻）",
+      "智能体",
+      "Skills",
+      "工作流",
+      "推荐问题",
+      "演示脚本",
+      "校验用例"
+    ],
+    "demo_questions": [
+      "本期公司经营情况如何？请概括收入、利润、现金流和主要风险。",
+      "数科/信息公司近期的重点项目和经营指标有哪些变化？",
+      "目前经营分析中有哪些需要管理层重点关注的问题？",
+      "请按知识库说明公司经营分析的核心指标口径。",
+      "项目毛利下降可能有哪些原因？下一步应如何跟踪？",
+      "请给出本季度经营分析会的汇报要点。",
+      "帮我查一下信息公司履约台账中当前异常状态的合同明细。"
+    ],
+    "install_minutes": 3,
+    "knowledge_base": {
+      "provider": "qianfan",
+      "mode": "only",
+      "knowledgebase_ids": [
+        "133ce878-2fc0-41ca-925e-5f26cb40b1c9"
+      ]
+    },
+    "tool_allowlist": [
+      "inloe_kb_query",
+      "inloe_ledger_query",
+      "inloe_db_query"
+    ]
+  },
+  {
+    "template_id": "gov_notice_assistant",
+    "name": "科技部通知公告助手",
+    "industry": "政务信息 / 科技政策 / 通知公告",
+    "difficulty": "低",
+    "recommended_for": [
+      "科技管理部门",
+      "企业科技项目申报人员",
+      "科研机构与高校科研管理人员",
+      "政策研究人员"
+    ],
+    "includes": [
+      "数据表（科技部通知公告，后台定时爬虫写入 inloe_most_notice）",
+      "只读检索工具（inloe_most_notice_query）",
+      "智能体",
+      "Skills",
+      "定时爬取配置（管理员在“通知公告”页面维护）",
+      "工作流",
+      "推荐问题",
+      "校验用例"
+    ],
+    "demo_questions": [
+      "科技部最近发布了哪些通知公告？",
+      "搜索和国家重点研发计划相关的通知公告。",
+      "江苏省科学技术厅最近发布了哪些项目申报指南？",
+      "2026年12月有哪些新的科技部通知公告？",
+      "帮我总结最近几期通知公告的主要内容要点。",
+      "如何配置通知公告的定时爬取和立即爬取？"
+    ],
+    "install_minutes": 2,
+    "version": "1.0.0",
+    "tool_allowlist": [
+      "inloe_most_notice_query"
+    ]
+  }
+]
