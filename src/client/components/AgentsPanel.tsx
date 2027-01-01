@@ -19,6 +19,7 @@ import {
 } from '../api';
 import { useInloeSession } from '../settings';
 import { InloeMark } from './Brand';
+import { QuickTaskRunner } from './QuickTaskRunner';
 
 const GROUPS: Array<{
   key: DigitalEmployeeCapability['family'];
@@ -204,6 +205,7 @@ export function AgentsPanel({
   const [catalog, setCatalog] = React.useState<CapabilityCatalog | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [catalogError, setCatalogError] = React.useState('');
+  const [view, setView] = React.useState<'quick' | 'catalog'>('quick');
   const [selectedId, setSelectedId] = React.useState('');
   const [requirements, setRequirements] = React.useState('');
   const [projectId, setProjectId] = React.useState('');
@@ -741,9 +743,33 @@ export function AgentsPanel({
               ? `${onlyProfile ? '应用工坊工程师' : `共 ${catalog.profiles.length} 个数字员工`} · 能力目录来源 ${catalog.gatewayUrl ?? '—'}`
               : '正在加载数字员工目录…'}
           </span>
-          <button type="button" onClick={load} disabled={loading}>
-            {loading ? '刷新中…' : '刷新目录'}
-          </button>
+          <div className="inloe-agents-toolbar-actions">
+            {onlyProfile ? null : (
+              <div className="inloe-agents-view-switch" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === 'quick'}
+                  className={view === 'quick' ? 'active' : ''}
+                  onClick={() => setView('quick')}
+                >
+                  快捷任务
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === 'catalog'}
+                  className={view === 'catalog' ? 'active' : ''}
+                  onClick={() => setView('catalog')}
+                >
+                  能力目录
+                </button>
+              </div>
+            )}
+            <button type="button" onClick={load} disabled={loading}>
+              {loading ? '刷新中…' : '刷新目录'}
+            </button>
+          </div>
         </div>
 
         {catalogError ? (
@@ -758,7 +784,18 @@ export function AgentsPanel({
           </div>
         ) : null}
 
-        {catalog?.configured ? (
+        {catalog?.configured && (onlyProfile || view === 'quick') ? (
+          <QuickTaskRunner
+            profiles={visibleProfiles}
+            loading={loading}
+            catalogError={catalogError}
+            initialProfile={initialProfile || onlyProfile}
+            onlyProfile={onlyProfile}
+            onTaskTerminal={onTaskTerminal}
+          />
+        ) : null}
+
+        {catalog?.configured && !onlyProfile && view === 'catalog' ? (
           <div
             className={`inloe-agents-layout${onlyProfile ? ' inloe-agents-single' : ''}`}
           >

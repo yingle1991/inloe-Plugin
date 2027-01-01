@@ -77,6 +77,35 @@ export interface DigitalEmployeeKnowledgeBase {
   knowledgebaseIds: string[];
 }
 
+export interface CapabilityManifestDocumentInput {
+  kind: string;
+  required: boolean;
+  label: string;
+}
+
+export interface CapabilityManifest {
+  manifestVersion?: string;
+  id: string;
+  name: string;
+  version?: string;
+  family?: string;
+  domain?: string;
+  summary?: string;
+  roles?: string[];
+  autonomy?: string;
+  approval?: string;
+  inputs: {
+    project: 'required' | 'optional' | 'none';
+    documents: CapabilityManifestDocumentInput[];
+    text: { required: boolean; label: string; placeholder?: string };
+  };
+  steps?: Array<{ id?: string; title?: string; uses?: string[] }>;
+  outputs?: unknown;
+  acceptance?: string[];
+  ui?: { card?: string; tags?: string[]; entry?: string };
+  [key: string]: unknown;
+}
+
 export interface DigitalEmployeeCapability {
   agentProfile: string;
   family: 'bbmg' | 'solution' | 'app-workshop' | 'standard';
@@ -84,6 +113,7 @@ export interface DigitalEmployeeCapability {
   toolAllowlist: string[];
   taskType: string | null;
   label: string | null;
+  capability?: CapabilityManifest;
   schemaVersion?: string;
   promptVersion?: string;
   app?: string;
@@ -179,6 +209,34 @@ export interface AgentProject {
 
 export interface AgentProjectList {
   items: AgentProject[];
+  total: number;
+}
+
+export interface AgentProjectCreateInput {
+  name: string;
+  code?: string;
+  buyer?: string;
+  stage?: string;
+  note?: string;
+  bidderRole?: 'TENDERER' | 'BIDDER';
+}
+
+export interface AgentProjectDocument {
+  documentId: string;
+  projectId?: string;
+  kind?: string;
+  filename?: string;
+  subject?: string | null;
+  version?: string | null;
+  parseStatus?: string;
+  blockCount?: number;
+  parseError?: string | null;
+  status?: string;
+  [key: string]: unknown;
+}
+
+export interface AgentProjectDocumentList {
+  items: AgentProjectDocument[];
   total: number;
 }
 
@@ -302,14 +360,7 @@ export function setOnUnauthorized(handler: (() => void) | null): void {
   onUnauthorized = handler;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: init?.body
-      ? { 'Content-Type': 'application/json', ...init.headers }
-      : init?.headers,
-    cache: 'no-store',
-  });
+async function parseEnvelope<T>(response: Response): Promise<T> {
   const result = (await response.json()) as ResponseEnvelope<T>;
   if (!response.ok || !result.success) {
     if (response.status === 401) {
@@ -319,6 +370,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(result.error ?? `请求失败（${response.status}）`);
   }
   return result.data as T;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: init?.body
+      ? { 'Content-Type': 'application/json', ...init.headers }
+      : init?.headers,
+    cache: 'no-store',
+  });
+  return parseEnvelope<T>(response);
+}
+
+async function requestForm<T>(path: string, form: FormData): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST',
+    body: form,
+    cache: 'no-store',
+  });
+  return parseEnvelope<T>(response);
 }
 
 export interface LoginMeta {
@@ -418,6 +489,47 @@ export function fetchAgentProjects(
     ? `?keyword=${encodeURIComponent(keyword.trim())}`
     : '';
   return request<AgentProjectList>(`/api/inloe/agents/projects${query}`);
+}
+
+export function createAgentProject(
+  input: AgentProjectCreateInput
+): Promise<AgentProject> {
+  return request<AgentProject>(
+    '/api/inloe/agents/projects',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export function fetchAgentProjectDocuments(
+  projectId: string,
+  kind = 'tender'
+): Promise<AgentProjectDocumentList> {
+  const params = new URLSearchParams({ projectId, kind });
+  return request<AgentProjectDocumentList>(
+    `/api/inloe/agents/projects/documents?${params.toString()}`
+  );
+}
+
+export function uploadAgentProjectDocument(
+  projectId: string,
+  file: File,
+  options: { kind?: string; subject?: string; version?: string } = {}
+): Promise<AgentProjectDocument> {
+  const params = new URLSearchParams({
+    projectId,
+    kind: options.kind || 'tender',
+  });
+  if (options.subject?.trim()) params.set('subject', options.subject.trim());
+  if (options.version?.trim()) params.set('version', options.version.trim());
+  const form = new FormData();
+  form.append('file', file, file.name);
+  return requestForm<AgentProjectDocument>(
+    `/api/inloe/agents/projects/documents?${params.toString()}`,
+    form
+  );
 }
 
 export function approveAgentTask(

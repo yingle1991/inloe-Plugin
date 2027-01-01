@@ -81,6 +81,35 @@ export function parseJsonBody<T>(
   });
 }
 
+export function readRawBody(
+  req: IncomingMessage,
+  maxBytes = 30 * 1024 * 1024
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', (chunk: Buffer | string) => {
+      const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      size += buffer.length;
+      if (size > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+      } else if (!tooLarge) {
+        chunks.push(buffer);
+      }
+    });
+    req.on('end', () => {
+      if (tooLarge) {
+        reject(new HttpError('请求体过大', 413));
+        return;
+      }
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', reject);
+  });
+}
+
 export function assertSameOrigin(req: IncomingMessage): void {
   if (req.headers['sec-fetch-site'] === 'cross-site') {
     throw new HttpError('拒绝跨站请求', 403);

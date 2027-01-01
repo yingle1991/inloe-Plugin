@@ -635,6 +635,14 @@ export interface InloeAccessPolicy {
 const ALLOW: PolicyDecision = { kind: 'allow' };
 const deny = (reason: string): PolicyDecision => ({ kind: 'deny', reason });
 
+const CONDITIONAL_GLOBAL_ACTIONS = new Set([
+  'workspace/create',
+  'directoryPicker/list',
+  'directoryPicker/createDirectory',
+  'subagents/prompt',
+  'subagents/interruptByParent',
+]);
+
 const GLOBAL_ROLE: PolicyRole = {
   name: 'inloe:global',
   resource: 'global',
@@ -666,6 +674,12 @@ const SUBAGENT_ROLE: PolicyRole = {
   name: 'inloe:subagent',
   resource: 'global',
   actions: ['subagents/prompt', 'subagents/interruptByParent'],
+};
+
+const DIRECTORY_PICKER_ROLE: PolicyRole = {
+  name: 'inloe:directory-picker',
+  resource: 'global',
+  actions: ['directoryPicker/list', 'directoryPicker/createDirectory'],
 };
 
 const WORKSPACE_ROLE: PolicyRole = {
@@ -771,13 +785,72 @@ function checkWorkspaceCreate(
   const existing = core.findWorkspaceByPath(target);
   if (existing) {
     const owner = core.ownership.ownerOfWorkspace(existing.id);
-    if (owner === username || core.isAdminUser(username)) return ALLOW;
+    if (owner === username) return ALLOW;
     return deny('workspace-path-not-allowed');
   }
-  if (core.isAdminUser(username)) return ALLOW;
   return isPathWithin(core.personalRoot(username), target)
     ? ALLOW
     : deny('workspace-path-not-allowed');
+}
+
+function isSingleDirectoryName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    !value.includes('\0') &&
+    value !== '.' &&
+    value !== '..' &&
+    !/[/\\]/.test(value)
+  );
+}
+
+function checkDirectoryPicker(
+  core: Isolation,
+  username: string,
+  request: PolicyConditionRequest
+): PolicyDecision {
+  if (!core.hasDirectoryPicker()) return deny('directory-picker-unavailable');
+  const args = request.args;
+  if (!isRecord(args)) return deny('directory-path-required');
+  const rawPath = args.path;
+  if (request.action === 'directoryPicker/createDirectory') {
+    if (
+      typeof rawPath !== 'string' ||
+      !rawPath ||
+      rawPath.includes('\0') ||
+      !path.isAbsolute(rawPath)
+    ) {
+      return deny('directory-path-not-allowed');
+    }
+    if (!isSingleDirectoryName(args.name)) {
+      return deny('directory-name-not-allowed');
+    }
+    const root = core.personalRoot(username);
+    const parent = canonicalizeTarget(rawPath);
+    if (!isPathWithin(root, parent)) {
+      return deny('directory-path-not-allowed');
+    }
+    const target = canonicalizeTarget(path.join(parent, args.name));
+    return isPathWithin(root, target)
+      ? ALLOW
+      : deny('directory-path-not-allowed');
+  }
+  if (request.action === 'directoryPicker/list') {
+    if (rawPath === undefined) return ALLOW;
+    if (
+      typeof rawPath !== 'string' ||
+      !rawPath ||
+      rawPath.includes('\0') ||
+      !path.isAbsolute(rawPath)
+    ) {
+      return deny('directory-path-not-allowed');
+    }
+    const target = canonicalizeTarget(rawPath);
+    return isPathWithin(core.personalRoot(username), target)
+      ? ALLOW
+      : deny('directory-path-not-allowed');
+  }
+  return deny('directory-action-not-allowed');
 }
 
 function checkSubagent(
@@ -812,26 +885,15 @@ export function createInloePolicy(core: Isolation): InloeAccessPolicy {
       const username = principalUsername(principal);
       if (!username) return [];
       const bindings: PolicyBinding[] = [];
-      if (core.isAdminUser(username)) {
+      const admin = core.isAdminUser(username);
+      if (admin) {
         bindings.push({
           role: core.adminGlobalRole(),
           resource: globalResource,
         });
-        for (const workspace of core.allWorkspacesForPolicy()) {
-          bindings.push({
-            role: core.adminWorkspaceRole(),
-            resource: { kind: 'workspace', id: workspace.id },
-          });
-        }
-        for (const sessionId of core.allSessionsForPolicy()) {
-          bindings.push({
-            role: core.adminSessionRole(),
-            resource: { kind: 'session', id: sessionId },
-          });
-        }
-        return bindings;
+      } else {
+        bindings.push({ role: GLOBAL_ROLE, resource: globalResource });
       }
-      bindings.push({ role: GLOBAL_ROLE, resource: globalResource });
       bindings.push({
         role: SUBAGENT_ROLE,
         resource: globalResource,
@@ -842,17 +904,26 @@ export function createInloePolicy(core: Isolation): InloeAccessPolicy {
         resource: globalResource,
         condition: (request) => checkWorkspaceCreate(core, username, request),
       });
+      bindings.push({
+        role: DIRECTORY_PICKER_ROLE,
+        resource: globalResource,
+        condition: (request) => checkDirectoryPicker(core, username, request),
+      });
+      const workspaceRole = admin
+        ? core.adminWorkspaceRole()
+        : WORKSPACE_ROLE;
+      const sessionRole = admin ? core.adminSessionRole() : SESSION_ROLE;
       for (const { id, owner } of core.ownership.allWorkspaces()) {
         if (owner !== username) continue;
         bindings.push({
-          role: WORKSPACE_ROLE,
+          role: workspaceRole,
           resource: { kind: 'workspace', id },
         });
       }
       for (const { id, owner } of core.ownership.allSessions()) {
         if (owner !== username) continue;
         bindings.push({
-          role: SESSION_ROLE,
+          role: sessionRole,
           resource: { kind: 'session', id },
         });
       }
@@ -1127,6 +1198,7 @@ export class Isolation {
   private registryRaw: WorkspaceRegistryLike | undefined;
   private persistenceRaw: SessionPersistenceLike | undefined;
   private liveSessions: LiveSessionsLike | undefined;
+  private directoryPickerRaw: AnyRecord | undefined;
   private cachedAllActions: readonly string[] | undefined;
   private adminGlobal: PolicyRole | undefined;
   private adminWorkspace: PolicyRole | undefined;
@@ -1222,6 +1294,20 @@ export class Isolation {
 
   setLiveSessions(raw: unknown): void {
     if (isRecord(raw)) this.liveSessions = raw as LiveSessionsLike;
+  }
+
+  setDirectoryPicker(raw: unknown): void {
+    if (
+      isRecord(raw) &&
+      typeof raw.list === 'function' &&
+      typeof raw.createDirectory === 'function'
+    ) {
+      this.directoryPickerRaw = raw as AnyRecord;
+    }
+  }
+
+  hasDirectoryPicker(): boolean {
+    return this.directoryPickerRaw !== undefined;
   }
 
   hasRegistry(): boolean {
@@ -1523,7 +1609,8 @@ export class Isolation {
   }
 
   personalRoot(username: string): string {
-    return canonicalizeTarget(personalWorkspaceDir(username, this.baseDir));
+    const base = canonicalizeTarget(path.resolve(this.baseDir));
+    return path.join(base, safeUserDirName(username));
   }
 
   allowedRoots(username: string, includeAttachments = false): string[] {
@@ -1547,7 +1634,6 @@ export class Isolation {
     ) {
       return false;
     }
-    if (this.isAdminUser(username)) return true;
     const canonical = canonicalizeTarget(path.resolve(target));
     return this.allowedRoots(username).some((root) =>
       isPathWithin(root, canonical)
@@ -1560,7 +1646,6 @@ export class Isolation {
     pathname: string,
     search: URLSearchParams
   ): boolean {
-    if (this.isAdminUser(username)) return true;
     if (pathname === '/api/file') {
       if (method !== 'GET' && method !== 'HEAD') return false;
       const rawPath = search.get('path');
@@ -1665,7 +1750,6 @@ export class Isolation {
     if (!username || typeof agentId !== 'string' || !agentId) return false;
     const owner = this.ownership.ownerOfSession(agentId);
     if (owner !== undefined) return owner === username;
-    if (this.isAdminUser(username)) return true;
     try {
       const live = this.liveSessions?.get?.(agentId);
       if (isRecord(live)) {
@@ -1856,7 +1940,9 @@ export class Isolation {
     this.adminGlobal ??= {
       name: 'inloe:admin-global',
       resource: 'global',
-      actions: this.allEndpointActions(),
+      actions: this.allEndpointActions().filter(
+        (action) => !CONDITIONAL_GLOBAL_ACTIONS.has(action)
+      ),
     };
     return this.adminGlobal;
   }
@@ -2043,11 +2129,7 @@ function patchAdmit(
           const session = core.readSession(request);
           if (!session?.username) return { rejection: 401 };
           const username = session.username;
-          if (core.isAdminSession(session)) {
-            // 管理员保留原生 owner Peer，不被隔离包装。
-            core.noteAdmin(username);
-            return admission;
-          }
+          if (core.isAdminSession(session)) core.noteAdmin(username);
           const url = requestUrl(request);
           const method = requestMethod(request);
           if (!url || !method) return admission;
@@ -2640,7 +2722,6 @@ function patchWorkspaceController(
                 );
               }
             } else if (
-              !core.isAdminUser(username) &&
               !isPathWithin(core.personalRoot(username), target)
             ) {
               throw deniedRemoteError(
@@ -2680,26 +2761,6 @@ function patchWorkspaceController(
         if (!username || !core.enabled()) {
           return originalInit.call(raw, signal);
         }
-        if (core.isAdminUser(username)) {
-          return Promise.resolve(originalInit.call(raw, signal)).then(
-            (result) => {
-              try {
-                const workspace =
-                  isRecord(result) && isRecord(result.workspace)
-                    ? result.workspace
-                    : undefined;
-                const workspaceId =
-                  workspace && typeof workspace.workspaceId === 'string'
-                    ? workspace.workspaceId
-                    : undefined;
-                if (workspaceId) core.adoptWorkspace(workspaceId, username);
-              } catch {
-                /* ignore */
-              }
-              return result;
-            }
-          );
-        }
         return runAsUser(username, async () => {
           const owned = core.ownedWorkspaces(username);
           if (owned.length > 0) {
@@ -2707,6 +2768,193 @@ function patchWorkspaceController(
           }
           const workspace = await core.ensurePersonalWorkspace(username);
           return { workspace: core.workspaceView(workspace, username) };
+        });
+      };
+    },
+    disposers
+  );
+}
+
+function ensurePersonalDirectory(
+  core: Isolation,
+  username: string,
+  action: string
+): string {
+  const root = core.personalRoot(username);
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o750 });
+  } catch {
+    /* 列目录/建目录会返回具体文件系统错误 */
+  }
+  let real: string;
+  try {
+    real = realpathSync(root);
+  } catch {
+    throw deniedRemoteError(action, 'directory-path-not-allowed');
+  }
+  if (real !== root) {
+    throw deniedRemoteError(action, 'directory-path-not-allowed');
+  }
+  return root;
+}
+
+function sanitizeDirectoryListing(
+  listing: unknown,
+  root: string,
+  action: string
+): unknown {
+  if (!isRecord(listing)) return listing;
+  const listedPath =
+    typeof listing.path === 'string' ? listing.path : undefined;
+  if (
+    !listedPath ||
+    !path.isAbsolute(listedPath) ||
+    listedPath.includes('\0')
+  ) {
+    throw deniedRemoteError(action, 'directory-path-not-allowed');
+  }
+  const canonicalListed = canonicalizeTarget(listedPath);
+  if (!isPathWithin(root, canonicalListed)) {
+    throw deniedRemoteError(action, 'directory-path-not-allowed');
+  }
+  const crumbs: AnyRecord[] = [];
+  if (Array.isArray(listing.crumbs)) {
+    for (const crumb of listing.crumbs) {
+      if (!isRecord(crumb) || typeof crumb.path !== 'string') continue;
+      const canonicalCrumb = canonicalizeTarget(crumb.path);
+      if (!isPathWithin(root, canonicalCrumb)) continue;
+      if (!isPathWithin(canonicalCrumb, canonicalListed)) continue;
+      crumbs.push({ ...crumb, hidden: false });
+    }
+  }
+  if (!crumbs[0] || crumbs[0].path !== root) {
+    crumbs.unshift({
+      name: path.basename(root) || root,
+      path: root,
+      hidden: false,
+    });
+  }
+  const entries: AnyRecord[] = [];
+  if (Array.isArray(listing.entries)) {
+    for (const entry of listing.entries) {
+      if (!isRecord(entry) || typeof entry.path !== 'string') continue;
+      if (!isPathWithin(root, entry.path)) continue;
+      if (!isPathWithin(root, canonicalizeTarget(entry.path))) continue;
+      entries.push(entry);
+    }
+  }
+  return {
+    ...listing,
+    home: root,
+    crumbs,
+    entries,
+  };
+}
+
+function patchDirectoryPickerController(
+  raw: AnyRecord,
+  core: Isolation,
+  disposers: Disposer[]
+): void {
+  patchMethod(
+    raw,
+    'list',
+    (original) => {
+      const originalList = original as (
+        path?: unknown,
+        signal?: unknown
+      ) => Promise<unknown>;
+      return function (
+        this: unknown,
+        requestedPath?: unknown,
+        signal?: unknown
+      ): unknown {
+        const username = core.controllerUsername(this);
+        if (!username || !core.enabled()) {
+          return originalList.call(raw, requestedPath, signal);
+        }
+        return runAsUser(username, async () => {
+          const action = 'directoryPicker/list';
+          const root = ensurePersonalDirectory(core, username, action);
+          let target = root;
+          if (requestedPath !== undefined) {
+            if (
+              typeof requestedPath !== 'string' ||
+              !requestedPath ||
+              requestedPath.includes('\0') ||
+              !path.isAbsolute(requestedPath)
+            ) {
+              throw deniedRemoteError(action, 'directory-path-not-allowed');
+            }
+            const canonicalPath = canonicalizeTarget(requestedPath);
+            if (!isPathWithin(root, canonicalPath)) {
+              throw deniedRemoteError(action, 'directory-path-not-allowed');
+            }
+            target = canonicalPath;
+          }
+          const listing = await originalList.call(raw, target, signal);
+          return sanitizeDirectoryListing(listing, root, action);
+        });
+      };
+    },
+    disposers
+  );
+
+  patchMethod(
+    raw,
+    'createDirectory',
+    (original) => {
+      const originalCreate = original as (
+        path?: unknown,
+        name?: unknown
+      ) => Promise<unknown>;
+      return function (
+        this: unknown,
+        requestedPath?: unknown,
+        name?: unknown
+      ): unknown {
+        const username = core.controllerUsername(this);
+        if (!username || !core.enabled()) {
+          return originalCreate.call(raw, requestedPath, name);
+        }
+        return runAsUser(username, async () => {
+          const action = 'directoryPicker/createDirectory';
+          const root = ensurePersonalDirectory(core, username, action);
+          if (
+            typeof requestedPath !== 'string' ||
+            !requestedPath ||
+            requestedPath.includes('\0') ||
+            !path.isAbsolute(requestedPath)
+          ) {
+            throw deniedRemoteError(action, 'directory-path-not-allowed');
+          }
+          if (!isSingleDirectoryName(name)) {
+            throw deniedRemoteError(action, 'directory-name-not-allowed');
+          }
+          const canonicalParent = canonicalizeTarget(requestedPath);
+          if (!isPathWithin(root, canonicalParent)) {
+            throw deniedRemoteError(action, 'directory-path-not-allowed');
+          }
+          if (
+            !isPathWithin(
+              root,
+              canonicalizeTarget(path.join(canonicalParent, name))
+            )
+          ) {
+            throw deniedRemoteError(action, 'directory-path-not-allowed');
+          }
+          const created = await originalCreate.call(
+            raw,
+            canonicalParent,
+            name
+          );
+          if (
+            typeof created !== 'string' ||
+            !isPathWithin(root, canonicalizeTarget(created))
+          ) {
+            throw deniedRemoteError(action, 'directory-path-not-allowed');
+          }
+          return created;
         });
       };
     },
@@ -2727,7 +2975,7 @@ function patchRenderIndex(
       return function (html: string, peer: unknown): unknown {
         if (!core.enabled()) return render.call(raw, html, peer);
         const username = currentUsername();
-        if (username && !core.isAdminUser(username)) {
+        if (username) {
           const userPeer = core.getUserPeer(username);
           if (userPeer) return render.call(raw, html, userPeer);
         }
@@ -2934,6 +3182,15 @@ export async function installIsolation(
 
   whenService(ctx, 'workspaceController', (service) => {
     patchWorkspaceController(
+      service.raw as AnyRecord,
+      core,
+      disposers
+    );
+  });
+
+  whenService(ctx, 'directoryPickerController', (service) => {
+    core.setDirectoryPicker(service.raw);
+    patchDirectoryPickerController(
       service.raw as AnyRecord,
       core,
       disposers

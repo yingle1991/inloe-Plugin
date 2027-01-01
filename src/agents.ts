@@ -18,7 +18,10 @@ const STANDARD_TASK_TYPES: Record<string, string> = {
 
 const CREATE_TIMEOUT_MS = 20_000;
 const TASK_TIMEOUT_MS = 10_000;
+const UPLOAD_TIMEOUT_MS = 120_000;
 const TASK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const DOC_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 
 export class AgentTaskError extends Error {
   constructor(
@@ -420,6 +423,188 @@ export async function listAgentProjects(
         ? raw.total
         : items.length,
   };
+}
+
+function validateProjectId(value: unknown): string {
+  if (typeof value !== 'string' || !PROJECT_ID_PATTERN.test(value.trim())) {
+    throw new AgentTaskError('项目编号格式无效', 400);
+  }
+  return value.trim();
+}
+
+function validateDocKind(value: unknown): string {
+  if (value === undefined || value === null || value === '') return 'tender';
+  if (typeof value !== 'string' || !DOC_KIND_PATTERN.test(value.trim())) {
+    throw new AgentTaskError('文件类型格式无效', 400);
+  }
+  return value.trim();
+}
+
+export interface AgentProjectDocument {
+  documentId: string;
+  projectId?: string;
+  kind?: string;
+  filename?: string;
+  subject?: string | null;
+  version?: string | null;
+  parseStatus?: string;
+  blockCount?: number;
+  parseError?: string | null;
+  status?: string;
+  [key: string]: unknown;
+}
+
+export interface AgentProjectDocumentList {
+  items: AgentProjectDocument[];
+  total: number;
+}
+
+function normalizeProjectDocuments(
+  raw: unknown
+): AgentProjectDocumentList {
+  const record =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const items = (Array.isArray(record.items) ? record.items : [])
+    .filter(
+      (item): item is Record<string, unknown> =>
+        !!item &&
+        typeof item === 'object' &&
+        typeof (item as { documentId?: unknown }).documentId === 'string' &&
+        !!(item as { documentId: string }).documentId.trim()
+    )
+    .map((item) => ({
+      ...item,
+      documentId: String(item.documentId).trim(),
+    })) as AgentProjectDocument[];
+  return {
+    items,
+    total:
+      typeof record.total === 'number' && Number.isFinite(record.total)
+        ? record.total
+        : items.length,
+  };
+}
+
+export async function createAgentProject(
+  input: Record<string, unknown>,
+  options: Omit<JavaClientOptions, 'session'>
+): Promise<AgentProject> {
+  const name = nonEmptyString(input.name, '项目名称', 255);
+  const payload: Record<string, unknown> = { name };
+  for (const [key, label, maxLength] of [
+    ['code', '项目编号', 64],
+    ['buyer', '采购单位', 255],
+    ['stage', '项目阶段', 32],
+    ['note', '备注', 1000],
+  ] as const) {
+    const value = input[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'string') {
+      throw new AgentTaskError(`${label}格式无效`, 400);
+    }
+    const text = value.trim();
+    if (text.length > maxLength) {
+      throw new AgentTaskError(`${label}不能超过 ${maxLength} 个字符`, 400);
+    }
+    if (text) payload[key] = text;
+  }
+  const bidderRole =
+    typeof input.bidderRole === 'string' && input.bidderRole.trim()
+      ? input.bidderRole.trim()
+      : 'TENDERER';
+  if (bidderRole !== 'TENDERER' && bidderRole !== 'BIDDER') {
+    throw new AgentTaskError('项目角色须为 TENDERER 或 BIDDER', 400);
+  }
+  payload.bidderRole = bidderRole;
+  const raw = await requestJava<Record<string, unknown>>(
+    `${baseUrlOf(options.authUrl)}/api/projects`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${options.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    },
+    CREATE_TIMEOUT_MS
+  );
+  const projectId =
+    typeof raw.projectId === 'string' ? raw.projectId.trim() : '';
+  if (!projectId) {
+    throw new AgentTaskError('数字员工服务返回的项目缺少 projectId', 502);
+  }
+  return { ...raw, projectId } as AgentProject;
+}
+
+export async function listAgentProjectDocuments(
+  projectId: unknown,
+  kind: unknown,
+  options: Omit<JavaClientOptions, 'session'>
+): Promise<AgentProjectDocumentList> {
+  const safeProjectId = validateProjectId(projectId);
+  const safeKind = validateDocKind(kind);
+  const raw = await requestJava<Record<string, unknown>>(
+    `${baseUrlOf(options.authUrl)}/api/projects/${encodeURIComponent(safeProjectId)}/documents?kind=${encodeURIComponent(safeKind)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${options.token}` },
+    },
+    TASK_TIMEOUT_MS
+  );
+  return normalizeProjectDocuments(raw);
+}
+
+export async function uploadAgentProjectDocument(
+  projectId: unknown,
+  input: {
+    kind?: unknown;
+    subject?: unknown;
+    version?: unknown;
+    contentType?: string;
+    body: Buffer;
+  },
+  options: Omit<JavaClientOptions, 'session'>
+): Promise<AgentProjectDocument> {
+  const safeProjectId = validateProjectId(projectId);
+  const kind = validateDocKind(input.kind);
+  const params = new URLSearchParams({ kind });
+  for (const [name, label, maxLength] of [
+    ['subject', '投标人全称', 255],
+    ['version', '文件版本', 64],
+  ] as const) {
+    const value = input[name as 'subject' | 'version'];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'string') {
+      throw new AgentTaskError(`${label}格式无效`, 400);
+    }
+    const text = value.trim();
+    if (text.length > maxLength) {
+      throw new AgentTaskError(`${label}不能超过 ${maxLength} 个字符`, 400);
+    }
+    if (text) params.set(name, text);
+  }
+  const contentType = (input.contentType ?? '').trim();
+  if (!contentType.toLowerCase().startsWith('multipart/form-data')) {
+    throw new AgentTaskError('上传文件需使用 multipart/form-data', 400);
+  }
+  const raw = await requestJava<Record<string, unknown>>(
+    `${baseUrlOf(options.authUrl)}/api/projects/${encodeURIComponent(safeProjectId)}/documents?${params.toString()}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${options.token}`,
+        'Content-Type': contentType,
+      },
+      body: new Uint8Array(input.body),
+    },
+    UPLOAD_TIMEOUT_MS
+  );
+  const documentId =
+    typeof raw.documentId === 'string' ? raw.documentId.trim() : '';
+  if (!documentId) {
+    throw new AgentTaskError('数字员工服务返回的文件缺少 documentId', 502);
+  }
+  return { ...raw, documentId } as AgentProjectDocument;
 }
 
 export interface AgentApprovalInput {

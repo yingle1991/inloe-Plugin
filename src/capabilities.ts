@@ -13,6 +13,35 @@ export interface DigitalEmployeeKnowledgeBase {
   knowledgebaseIds: string[];
 }
 
+export interface CapabilityManifestDocumentInput {
+  kind: string;
+  required: boolean;
+  label: string;
+}
+
+export interface CapabilityManifest {
+  manifestVersion?: string;
+  id: string;
+  name: string;
+  version?: string;
+  family?: string;
+  domain?: string;
+  summary?: string;
+  roles?: string[];
+  autonomy?: string;
+  approval?: string;
+  inputs: {
+    project: 'required' | 'optional' | 'none';
+    documents: CapabilityManifestDocumentInput[];
+    text: { required: boolean; label: string; placeholder?: string };
+  };
+  steps?: Array<{ id?: string; title?: string; uses?: string[] }>;
+  outputs?: unknown;
+  acceptance?: string[];
+  ui?: { card?: string; tags?: string[]; entry?: string };
+  [key: string]: unknown;
+}
+
 export interface DigitalEmployeeCapability {
   agentProfile: string;
   family: 'bbmg' | 'solution' | 'app-workshop' | 'standard';
@@ -20,6 +49,7 @@ export interface DigitalEmployeeCapability {
   toolAllowlist: string[];
   taskType: string | null;
   label: string | null;
+  capability?: CapabilityManifest;
   schemaVersion?: string;
   promptVersion?: string;
   app?: string;
@@ -42,6 +72,93 @@ export interface CapabilityCatalog {
 export interface CatalogFallbackOptions {
   authUrl?: string;
   token?: string;
+}
+
+function normalizeManifest(raw: unknown): CapabilityManifest | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const item = raw as Record<string, unknown>;
+  if (typeof item.id !== 'string' || !item.id.trim()) return undefined;
+  if (typeof item.name !== 'string' || !item.name.trim()) return undefined;
+  const rawInputs =
+    item.inputs && typeof item.inputs === 'object' && !Array.isArray(item.inputs)
+      ? (item.inputs as Record<string, unknown>)
+      : null;
+  if (!rawInputs) return undefined;
+  const project =
+    rawInputs.project === 'required' ||
+    rawInputs.project === 'optional' ||
+    rawInputs.project === 'none'
+      ? rawInputs.project
+      : 'none';
+  const documents = Array.isArray(rawInputs.documents)
+    ? rawInputs.documents.flatMap((rawDoc) => {
+        if (!rawDoc || typeof rawDoc !== 'object') return [];
+        const doc = rawDoc as Record<string, unknown>;
+        if (typeof doc.kind !== 'string' || !doc.kind.trim()) return [];
+        return [
+          {
+            kind: doc.kind.trim(),
+            required: doc.required === true,
+            label:
+              typeof doc.label === 'string' && doc.label.trim()
+                ? doc.label.trim()
+                : doc.kind.trim(),
+          },
+        ];
+      })
+    : [];
+  const rawText =
+    rawInputs.text && typeof rawInputs.text === 'object'
+      ? (rawInputs.text as Record<string, unknown>)
+      : {};
+  const text: CapabilityManifest['inputs']['text'] = {
+    required: rawText.required === true,
+    label:
+      typeof rawText.label === 'string' && rawText.label.trim()
+        ? rawText.label.trim()
+        : '补充说明',
+  };
+  if (typeof rawText.placeholder === 'string' && rawText.placeholder.trim()) {
+    text.placeholder = rawText.placeholder;
+  }
+  const manifest: CapabilityManifest = {
+    ...item,
+    id: item.id.trim(),
+    name: item.name.trim(),
+    inputs: { project, documents, text },
+  };
+  if (typeof item.manifestVersion === 'string') {
+    manifest.manifestVersion = item.manifestVersion;
+  }
+  if (typeof item.version === 'string') manifest.version = item.version;
+  if (typeof item.family === 'string') manifest.family = item.family;
+  if (typeof item.domain === 'string') manifest.domain = item.domain;
+  if (typeof item.summary === 'string') manifest.summary = item.summary;
+  if (Array.isArray(item.roles)) {
+    manifest.roles = item.roles.filter(
+      (role): role is string => typeof role === 'string'
+    );
+  }
+  if (typeof item.autonomy === 'string') manifest.autonomy = item.autonomy;
+  if (typeof item.approval === 'string') manifest.approval = item.approval;
+  if (Array.isArray(item.acceptance)) {
+    manifest.acceptance = item.acceptance.filter(
+      (entry): entry is string => typeof entry === 'string'
+    );
+  }
+  if (item.ui && typeof item.ui === 'object' && !Array.isArray(item.ui)) {
+    const rawUi = item.ui as Record<string, unknown>;
+    const ui: NonNullable<CapabilityManifest['ui']> = {};
+    if (typeof rawUi.card === 'string') ui.card = rawUi.card;
+    if (typeof rawUi.entry === 'string') ui.entry = rawUi.entry;
+    if (Array.isArray(rawUi.tags)) {
+      ui.tags = rawUi.tags.filter(
+        (tag): tag is string => typeof tag === 'string'
+      );
+    }
+    manifest.ui = ui;
+  }
+  return manifest;
 }
 
 function normalizeProfile(raw: unknown): DigitalEmployeeCapability | null {
@@ -73,6 +190,8 @@ function normalizeProfile(raw: unknown): DigitalEmployeeCapability | null {
   if (item.domain === 'procurement' || item.domain === 'general') {
     capability.domain = item.domain;
   }
+  const manifest = normalizeManifest(item.capability);
+  if (manifest) capability.capability = manifest;
   if (typeof item.schemaVersion === 'string') {
     capability.schemaVersion = item.schemaVersion;
   }

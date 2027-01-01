@@ -7,11 +7,14 @@ import {
   AgentTaskError,
   approveAgentTask,
   cancelAgentTask,
+  createAgentProject,
   createAgentTask,
   getAgentTask,
   getAgentTaskThinking,
+  listAgentProjectDocuments,
   listAgentProjects,
   openAgentTaskStream,
+  uploadAgentProjectDocument,
   validateTaskId,
   type AgentApprovalInput,
 } from '../agents';
@@ -31,6 +34,7 @@ import {
   defineRoute,
   HttpError,
   parseJsonBody,
+  readRawBody,
   requestOrigin,
 } from '../common/http';
 import {
@@ -535,17 +539,68 @@ export function registerRoutes(
 
   defineRoute(ctx, {
     path: '/api/inloe/agents/projects',
-    method: 'GET',
+    method: ['GET', 'POST'],
     handler: async (req) => {
       authorizeApi(req);
       const session = requireAgentSession(req);
+      const { authUrl } = store.current.login;
       try {
-        const url = new URL(req.url ?? '', 'http://localhost');
-        const keyword = url.searchParams.get('keyword') ?? undefined;
-        return await listAgentProjects(keyword, {
-          authUrl: store.current.login.authUrl,
+        if (req.method === 'GET') {
+          const url = new URL(req.url ?? '', 'http://localhost');
+          const keyword = url.searchParams.get('keyword') ?? undefined;
+          return await listAgentProjects(keyword, {
+            authUrl,
+            token: session.gatewayToken!,
+          });
+        }
+        assertSameOrigin(req);
+        const body = await parseJsonBody<Record<string, unknown>>(req, 8 * 1024);
+        return await createAgentProject(body, {
+          authUrl,
           token: session.gatewayToken!,
         });
+      } catch (error) {
+        throw mapAgentError(error);
+      }
+    },
+  });
+
+  defineRoute(ctx, {
+    path: '/api/inloe/agents/projects/documents',
+    method: ['GET', 'POST'],
+    handler: async (req) => {
+      authorizeApi(req);
+      const session = requireAgentSession(req);
+      const { authUrl } = store.current.login;
+      const url = new URL(req.url ?? '', 'http://localhost');
+      try {
+        if (req.method === 'GET') {
+          return await listAgentProjectDocuments(
+            url.searchParams.get('projectId') ?? '',
+            url.searchParams.get('kind') ?? undefined,
+            {
+              authUrl,
+              token: session.gatewayToken!,
+            }
+          );
+        }
+        assertSameOrigin(req);
+        const contentType = req.headers['content-type'] ?? '';
+        const body = await readRawBody(req);
+        return await uploadAgentProjectDocument(
+          url.searchParams.get('projectId') ?? '',
+          {
+            kind: url.searchParams.get('kind') ?? undefined,
+            subject: url.searchParams.get('subject') ?? undefined,
+            version: url.searchParams.get('version') ?? undefined,
+            contentType,
+            body,
+          },
+          {
+            authUrl,
+            token: session.gatewayToken!,
+          }
+        );
       } catch (error) {
         throw mapAgentError(error);
       }

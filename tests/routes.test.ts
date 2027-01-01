@@ -210,6 +210,7 @@ test('routes use unique DSH paths and include public context', () => {
 
   assert.deepEqual([...paths].sort(), [
     '/api/inloe/agents/projects',
+    '/api/inloe/agents/projects/documents',
     '/api/inloe/agents/tasks',
     '/api/inloe/agents/tasks/approve',
     '/api/inloe/agents/tasks/cancel',
@@ -267,6 +268,9 @@ test('exact API routes enforce connection authentication', async () => {
 
   for (const [path, method] of [
     ['/api/inloe/agents/projects', 'GET'],
+    ['/api/inloe/agents/projects', 'POST'],
+    ['/api/inloe/agents/projects/documents', 'GET'],
+    ['/api/inloe/agents/projects/documents', 'POST'],
     ['/api/inloe/agents/tasks', 'GET'],
     ['/api/inloe/agents/tasks', 'POST'],
     ['/api/inloe/agents/tasks/approve', 'POST'],
@@ -1384,6 +1388,181 @@ test('agent project route proxies Java project summaries with keyword and auth',
     assert.equal(tooLong.status(), 400);
     assert.match(tooLong.body(), /项目关键词不能超过 64 个字符/);
     assert.equal(calls.length, 1);
+  } finally {
+    restore();
+  }
+});
+
+test('agent project create and document routes proxy Java project endpoints', async () => {
+  const fixture = setup();
+  fixture.store.current.login.enabled = true;
+  const cookie = agentSession(fixture, {});
+  const calls: Array<{
+    url: string;
+    method?: string;
+    auth: string;
+    contentType: string;
+    body?: string;
+  }> = [];
+  const restore = withAgentGateway((url, init) => {
+    const rawBody =
+      typeof init?.body === 'string'
+        ? init.body
+        : init?.body instanceof Uint8Array
+          ? Buffer.from(init.body).toString('utf8')
+          : undefined;
+    calls.push({
+      url,
+      method: init?.method,
+      auth: new Headers(init?.headers).get('authorization') ?? '',
+      contentType: new Headers(init?.headers).get('content-type') ?? '',
+      body: rawBody,
+    });
+    if (url === 'http://127.0.0.1:18081/api/projects') {
+      return new Response(
+        JSON.stringify({
+          projectId: 'project_new',
+          name: '新项目',
+          stage: 'tender',
+          bidderRole: 'TENDERER',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/projects/project_001/documents')) {
+      if (init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            documentId: 'doc_new',
+            projectId: 'project_001',
+            kind: 'bid',
+            filename: '投标文件.docx',
+            parseStatus: 'PARSED',
+            blockCount: 3,
+            subject: '测试投标人',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              documentId: 'doc_1',
+              projectId: 'project_001',
+              kind: 'bid',
+              filename: '已有投标文件.docx',
+              parseStatus: 'PARSED',
+              blockCount: 5,
+            },
+          ],
+          total: 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  try {
+    const created = await handle(
+      fixture,
+      'POST',
+      '/api/inloe/agents/projects',
+      cookie,
+      { name: ' 新项目 ', code: ' X-1 ' }
+    );
+    assert.equal(created.status(), 200);
+    const createdPayload = JSON.parse(created.body()) as {
+      success: boolean;
+      data: { projectId: string; name: string };
+    };
+    assert.equal(createdPayload.success, true);
+    assert.equal(createdPayload.data.projectId, 'project_new');
+    assert.equal(createdPayload.data.name, '新项目');
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].auth, 'Bearer java-token');
+    assert.equal(calls[0].contentType, 'application/json');
+    assert.deepEqual(JSON.parse(calls[0].body ?? '{}'), {
+      name: '新项目',
+      code: 'X-1',
+      bidderRole: 'TENDERER',
+    });
+
+    const missingName = await handle(
+      fixture,
+      'POST',
+      '/api/inloe/agents/projects',
+      cookie,
+      { name: '  ' }
+    );
+    assert.equal(missingName.status(), 400);
+    assert.match(missingName.body(), /项目名称不能为空/);
+
+    const docs = await handle(
+      fixture,
+      'GET',
+      '/api/inloe/agents/projects/documents?projectId=project_001&kind=bid',
+      cookie
+    );
+    assert.equal(docs.status(), 200);
+    const docsPayload = JSON.parse(docs.body()) as {
+      success: boolean;
+      data: { items: Array<{ documentId: string }>; total: number };
+    };
+    assert.equal(docsPayload.success, true);
+    assert.equal(docsPayload.data.total, 1);
+    assert.equal(docsPayload.data.items[0].documentId, 'doc_1');
+    assert.equal(
+      calls[1].url,
+      'http://127.0.0.1:18081/api/projects/project_001/documents?kind=bid'
+    );
+    assert.equal(calls[1].auth, 'Bearer java-token');
+
+    const badProject = await handle(
+      fixture,
+      'GET',
+      '/api/inloe/agents/projects/documents?projectId=../escape&kind=bid',
+      cookie
+    );
+    assert.equal(badProject.status(), 400);
+    assert.match(badProject.body(), /项目编号格式无效/);
+    assert.equal(calls.length, 2);
+
+    const handler = fixture.handlers.get('/api/inloe/agents/projects/documents');
+    assert.ok(handler);
+    const output = fixture.response();
+    const raw = '--b\r\nContent-Disposition: form-data; name="file"; filename="a.docx"\r\n\r\nDATA\r\n--b--\r\n';
+    const uploadReq = Readable.from([Buffer.from(raw)]) as unknown as IncomingMessage;
+    uploadReq.method = 'POST';
+    uploadReq.url =
+      '/api/inloe/agents/projects/documents?projectId=project_001&kind=bid&subject=%E6%B5%8B%E8%AF%95%E6%8A%95%E6%A0%87%E4%BA%BA';
+    uploadReq.headers = {
+      host: 'localhost:3000',
+      cookie: cookie ?? '',
+      'content-type': 'multipart/form-data; boundary=b',
+    };
+    uploadReq.socket = { remoteAddress: '127.0.0.1' } as IncomingMessage['socket'];
+    await handler(uploadReq, output.res);
+    assert.equal(output.status(), 200);
+    const uploadPayload = JSON.parse(output.body()) as {
+      success: boolean;
+      data: { documentId: string; parseStatus: string; blockCount: number };
+    };
+    assert.equal(uploadPayload.success, true);
+    assert.equal(uploadPayload.data.documentId, 'doc_new');
+    assert.equal(uploadPayload.data.parseStatus, 'PARSED');
+    assert.equal(uploadPayload.data.blockCount, 3);
+    assert.equal(calls[2].method, 'POST');
+    assert.equal(
+      calls[2].url,
+      'http://127.0.0.1:18081/api/projects/project_001/documents?kind=bid&subject=%E6%B5%8B%E8%AF%95%E6%8A%95%E6%A0%87%E4%BA%BA'
+    );
+    assert.equal(
+      calls[2].contentType,
+      'multipart/form-data; boundary=b'
+    );
+    assert.equal(calls[2].auth, 'Bearer java-token');
+    assert.equal(calls[2].body, raw);
   } finally {
     restore();
   }

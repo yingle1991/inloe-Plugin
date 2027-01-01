@@ -94,6 +94,30 @@ test('capability catalog reads gateway profiles with default tenant and normaliz
             toolAllowlist: ['inloe_result_submit'],
             taskType: 'sol-legal-contract-assistant',
             label: '企业法律合同审查助手',
+            capability: {
+              manifestVersion: '1.0',
+              id: 'sol-legal-contract-assistant',
+              name: '企业法律合同审查助手',
+              version: '1.0.0',
+              family: 'solution',
+              domain: 'general',
+              summary: '审查合同条款风险、解释条款含义并起草法律文本要点。',
+              autonomy: 'L2',
+              approval: 'T0',
+              inputs: {
+                project: 'none',
+                documents: [
+                  { kind: 'other', required: false, label: '合同或法律文本（可选）' },
+                ],
+                text: {
+                  required: true,
+                  label: '问题或要求',
+                  placeholder: '帮我审查这份采购合同有哪些风险。',
+                },
+              },
+              acceptance: ['结果信封符合契约'],
+              ui: { tags: ['法律', '合同审查'], entry: '/agents' },
+            },
             templateId: 'legal_contract_assistant',
             industry: '法律 / 合同 / 合规',
             demoQuestions: ['帮我审查合同风险。', 42],
@@ -133,6 +157,19 @@ test('capability catalog reads gateway profiles with default tenant and normaliz
     const solution = catalog.profiles[1];
     assert.equal(solution.family, 'solution');
     assert.equal(solution.domain, 'general');
+    assert.equal(solution.capability?.id, 'sol-legal-contract-assistant');
+    assert.equal(solution.capability?.autonomy, 'L2');
+    assert.equal(solution.capability?.approval, 'T0');
+    assert.equal(solution.capability?.inputs.project, 'none');
+    assert.deepEqual(solution.capability?.inputs.documents, [
+      { kind: 'other', required: false, label: '合同或法律文本（可选）' },
+    ]);
+    assert.equal(solution.capability?.inputs.text.required, true);
+    assert.equal(
+      solution.capability?.inputs.text.placeholder,
+      '帮我审查这份采购合同有哪些风险。'
+    );
+    assert.deepEqual(solution.capability?.ui?.tags, ['法律', '合同审查']);
     assert.deepEqual(solution.demoQuestions, ['帮我审查合同风险。']);
     assert.deepEqual(solution.knowledgeBase, {
       provider: 'qianfan',

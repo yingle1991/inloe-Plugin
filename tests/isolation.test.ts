@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {
   mkdirSync,
   promises as fs,
+  readdirSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -350,10 +352,11 @@ function decide(
   return refusal ?? { kind: 'deny' as const, reason: 'no-allow' };
 }
 
-test('policy isolates normal users and grants admins everything', async (t) => {
+test('policy isolates normal users and keeps admins within their own resources', async (t) => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'inloe-policy-'));
   const baseDir = path.join(dir, 'personal');
   const alicePersonal = personalWorkspaceDir('alice', baseDir);
+  const adminPersonal = personalWorkspaceDir('admin', baseDir);
   const registry = createRegistry([
     { id: 'ws-admin', path: path.join(dir, 'projects', 'admin'), title: 'admin', sessionIds: ['s-admin'], createdAt: '', updatedAt: '' },
     { id: 'ws-alice', path: path.join(dir, 'projects', 'alice'), title: 'alice', sessionIds: ['s-alice'], createdAt: '', updatedAt: '' },
@@ -372,6 +375,21 @@ test('policy isolates normal users and grants admins everything', async (t) => {
   issue(sessions, { username: 'alice' });
   core.setTypert({ local: { list: () => [{ namespace: 'extra', method: 'ping' }] } });
 
+  const unavailablePolicy = createInloePolicy(core);
+  assert.deepEqual(
+    decide(
+      unavailablePolicy,
+      { kind: 'inloe', username: 'alice' },
+      'directoryPicker/list',
+      { kind: 'global' },
+      {}
+    ),
+    { kind: 'deny', reason: 'directory-picker-unavailable' }
+  );
+  core.setDirectoryPicker({
+    list() {},
+    createDirectory() {},
+  });
   const policy = createInloePolicy(core);
   const alice = { kind: 'inloe', username: 'alice' };
   const admin = { kind: 'inloe', username: 'admin' };
@@ -386,7 +404,7 @@ test('policy isolates normal users and grants admins everything', async (t) => {
   // 未知/非隔离身份不获得任何绑定
   assert.deepEqual(policy.bindings({ kind: 'owner' }), []);
   assert.deepEqual(policy.bindings({ kind: 'inloe' }), []);
-  assert.deepEqual(policy.bindings({ kind: 'inloe', username: 'nobody' }).length, 3);
+  assert.deepEqual(policy.bindings({ kind: 'inloe', username: 'nobody' }).length, 4);
 
   // 普通用户：全局只读会话目录，会话/工作区仅限自有
   assert.equal(decide(policy, alice, 'session/list', global).kind, 'allow');
@@ -420,7 +438,7 @@ test('policy isolates normal users and grants admins everything', async (t) => {
     'settings/update',
     'settings/describe',
     'pluginManager/listPlugins',
-    'directoryPicker/list',
+    'directoryPicker/pick',
     'terminal/create',
     'job/list',
     'workspace/create',
@@ -462,11 +480,70 @@ test('policy isolates normal users and grants admins everything', async (t) => {
     decide(policy, alice, 'workspace/create', global, { request: { path: path.join(dir, 'projects', 'alice') } }).kind,
     'allow'
   );
-  // 管理员可创建/复用任意路径（含历史未登记工作区）
+  // 管理员同样只能创建/复用自有工作区或个人根内目录
+  assert.deepEqual(
+    decide(policy, admin, 'workspace/create', global, { request: { path: path.join(dir, 'projects', 'legacy') } }),
+    { kind: 'deny', reason: 'workspace-path-not-allowed' }
+  );
+  assert.deepEqual(
+    decide(policy, admin, 'workspace/create', global, { request: { path: path.join(dir, 'projects', 'alice') } }),
+    { kind: 'deny', reason: 'workspace-path-not-allowed' }
+  );
   assert.equal(
-    decide(policy, admin, 'workspace/create', global, { request: { path: path.join(dir, 'projects', 'legacy') } }).kind,
+    decide(policy, admin, 'workspace/create', global, { request: { path: path.join(dir, 'projects', 'admin') } }).kind,
     'allow'
   );
+  assert.equal(
+    decide(policy, admin, 'workspace/create', global, { request: { path: path.join(adminPersonal, 'nested') } }).kind,
+    'allow'
+  );
+
+  // directoryPicker：普通用户仅限个人目录，管理员保持全局
+  assert.equal(decide(policy, alice, 'directoryPicker/list', global, {}).kind, 'allow');
+  assert.equal(decide(policy, alice, 'directoryPicker/list', global, { path: alicePersonal }).kind, 'allow');
+  assert.equal(decide(policy, alice, 'directoryPicker/list', global, { path: path.join(alicePersonal, 'nested') }).kind, 'allow');
+  assert.deepEqual(
+    decide(policy, alice, 'directoryPicker/list', global, { path: path.join(dir, 'projects', 'admin') }),
+    { kind: 'deny', reason: 'directory-path-not-allowed' }
+  );
+  assert.deepEqual(
+    decide(policy, alice, 'directoryPicker/list', global, { path: baseDir }),
+    { kind: 'deny', reason: 'directory-path-not-allowed' }
+  );
+  assert.deepEqual(
+    decide(policy, alice, 'directoryPicker/list', global, { path: 'relative/path' }),
+    { kind: 'deny', reason: 'directory-path-not-allowed' }
+  );
+  assert.deepEqual(
+    decide(policy, alice, 'directoryPicker/list', global, { path: path.join(alicePersonal, '..', safeUserDirName('bob')) }),
+    { kind: 'deny', reason: 'directory-path-not-allowed' }
+  );
+  assert.equal(
+    decide(policy, alice, 'directoryPicker/createDirectory', global, { path: alicePersonal, name: 'projects' }).kind,
+    'allow'
+  );
+  assert.deepEqual(
+    decide(policy, alice, 'directoryPicker/createDirectory', global, { path: path.join(dir, 'projects', 'admin'), name: 'x' }),
+    { kind: 'deny', reason: 'directory-path-not-allowed' }
+  );
+  for (const name of ['', ' ', '.', '..', 'a/b', 'a\\b']) {
+    assert.deepEqual(
+      decide(policy, alice, 'directoryPicker/createDirectory', global, { path: alicePersonal, name }),
+      { kind: 'deny', reason: 'directory-name-not-allowed' },
+      name
+    );
+  }
+  assert.deepEqual(
+    decide(policy, alice, 'directoryPicker/list', global),
+    { kind: 'deny', reason: 'directory-path-required' }
+  );
+  assert.deepEqual(
+    decide(policy, admin, 'directoryPicker/list', global, { path: '/etc' }),
+    { kind: 'deny', reason: 'directory-path-not-allowed' }
+  );
+  assert.equal(decide(policy, admin, 'directoryPicker/list', global, {}).kind, 'allow');
+  assert.equal(decide(policy, admin, 'directoryPicker/list', global, { path: adminPersonal }).kind, 'allow');
+  assert.equal(decide(policy, admin, 'directoryPicker/pick', global).kind, 'allow');
 
   // subagents：父子会话都必须归当前用户（子会话未登记时放行）
   assert.deepEqual(decide(policy, alice, 'subagents/prompt', global), { kind: 'deny', reason: 'subagent-session-required' });
@@ -487,7 +564,7 @@ test('policy isolates normal users and grants admins everything', async (t) => {
     'allow'
   );
 
-  // 管理员：全资源角色包含静态、动态与事件动作
+  // 管理员：保留系统级动作，但工作区/会话资源仍按归属隔离
   const adminActions = policy
     .bindings(admin)
     .find((binding) => binding.resource.kind === 'global')
@@ -506,10 +583,16 @@ test('policy isolates normal users and grants admins everything', async (t) => {
   }
   assert.equal(decide(policy, admin, 'extra/ping', global).kind, 'allow');
   assert.equal(decide(policy, admin, 'workspace/delete', wsAdmin).kind, 'allow');
-  assert.equal(decide(policy, admin, 'workspace/delete', wsAlice).kind, 'allow');
-  assert.equal(decide(policy, admin, 'session/state', sBob).kind, 'allow');
+  assert.equal(decide(policy, admin, 'workspace/delete', wsAlice).kind, 'deny');
+  assert.equal(decide(policy, admin, 'workspace/follow', wsAdmin).kind, 'allow');
+  assert.equal(decide(policy, admin, 'workspace/follow', wsAlice).kind, 'deny');
+  assert.equal(decide(policy, admin, 'session/state', sAdmin).kind, 'allow');
+  assert.equal(decide(policy, admin, 'session/state', sBob).kind, 'deny');
+  assert.equal(decide(policy, admin, 'session/state', sAlice).kind, 'deny');
+  assert.equal(decide(policy, admin, 'session/list', sAlice).kind, 'deny');
   assert.equal(decide(policy, admin, 'event:llm/models-updated', global).kind, 'allow');
-  assert.equal(decide(policy, admin, 'event:api-session/added', sBob).kind, 'allow');
+  assert.equal(decide(policy, admin, 'event:api-session/added', sAdmin).kind, 'allow');
+  assert.equal(decide(policy, admin, 'event:api-session/added', sBob).kind, 'deny');
 
   // 重新设置 typert 会刷新动态动作缓存
   core.setTypert({ local: { list: () => [{ namespace: 'extra', method: 'fresh' }] } });
@@ -528,21 +611,25 @@ test('filesystem paths and exact routes are scoped to the owner', async (t) => {
   const attachmentsDir = path.join(dir, 'attachments');
   const aliceRoot = personalWorkspaceDir('alice', baseDir);
   const bobRoot = personalWorkspaceDir('bob', baseDir);
+  const adminRoot = personalWorkspaceDir('admin', baseDir);
   const wsAlicePath = path.join(dir, 'projects', 'alice-ws');
   const wsBobPath = path.join(dir, 'projects', 'bob-ws');
   mkdirSync(aliceRoot, { recursive: true });
   mkdirSync(bobRoot, { recursive: true });
+  mkdirSync(adminRoot, { recursive: true });
   mkdirSync(wsAlicePath, { recursive: true });
   mkdirSync(wsBobPath, { recursive: true });
   mkdirSync(attachmentsDir, { recursive: true });
   const aliceFile = path.join(aliceRoot, 'note.txt');
   const wsFile = path.join(wsAlicePath, 'readme.md');
   const bobFile = path.join(bobRoot, 'private.txt');
+  const adminFile = path.join(adminRoot, 'admin.txt');
   const outsideFile = path.join(dir, 'secret.txt');
   const attachmentFile = path.join(attachmentsDir, 'upload.bin');
   writeFileSync(aliceFile, 'hello');
   writeFileSync(wsFile, 'ws');
   writeFileSync(bobFile, 'bob');
+  writeFileSync(adminFile, 'admin');
   writeFileSync(outsideFile, 'secret');
   writeFileSync(attachmentFile, 'bin');
   const escapeLink = path.join(aliceRoot, 'escape.txt');
@@ -560,6 +647,7 @@ test('filesystem paths and exact routes are scoped to the owner', async (t) => {
   ownership.recordWorkspace('ws-bob', 'bob');
   ownership.recordSession('s-alice', 'alice');
   ownership.recordSession('s-bob', 'bob');
+  ownership.recordSession('s-admin', 'admin');
 
   assert.equal(core.isPathAllowedForUser('alice', aliceFile), true);
   assert.equal(core.isPathAllowedForUser('alice', path.join(aliceRoot, 'not-created', 'deep.txt')), true);
@@ -575,7 +663,9 @@ test('filesystem paths and exact routes are scoped to the owner', async (t) => {
   assert.equal(core.isPathAllowedForUser('alice', 'relative/file.txt'), false);
   assert.equal(core.isPathAllowedForUser('alice', `${aliceFile}\0`), false);
   assert.equal(core.isPathAllowedForUser('alice', ''), false);
-  assert.equal(core.isPathAllowedForUser('admin', outsideFile), true);
+  assert.equal(core.isPathAllowedForUser('admin', adminFile), true);
+  assert.equal(core.isPathAllowedForUser('admin', outsideFile), false);
+  assert.equal(core.isPathAllowedForUser('admin', bobFile), false);
 
   const allowed = (
     user: string,
@@ -594,8 +684,9 @@ test('filesystem paths and exact routes are scoped to the owner', async (t) => {
   assert.equal(allowed('alice', 'GET', '/api/file', { path: path.join(aliceRoot, 'missing.txt') }), false);
   assert.equal(allowed('alice', 'GET', '/api/file', {}), false);
   assert.equal(allowed('alice', 'POST', '/api/file', { path: aliceFile }), false);
-  assert.equal(allowed('admin', 'GET', '/api/file', { path: outsideFile }), true);
-  assert.equal(allowed('admin', 'GET', '/api/file', { path: bobFile }), true);
+  assert.equal(allowed('admin', 'GET', '/api/file', { path: adminFile }), true);
+  assert.equal(allowed('admin', 'GET', '/api/file', { path: outsideFile }), false);
+  assert.equal(allowed('admin', 'GET', '/api/file', { path: bobFile }), false);
 
   // 按 sessionId 归属的精确路由
   assert.equal(allowed('alice', 'GET', '/api/session.export', { sessionId: 's-alice' }), true);
@@ -626,9 +717,10 @@ test('filesystem paths and exact routes are scoped to the owner', async (t) => {
   assert.equal(allowed('alice', 'POST', '/api/session.export', { sessionId: 's-alice' }), false);
   assert.equal(allowed('alice', 'GET', '/api/session/uploadFileBinary', { sessionId: 's-alice' }), false);
   assert.equal(allowed('alice', 'GET', '/api/liveshare.ownerCredential', { sessionId: 's-alice' }), false);
-  assert.equal(allowed('admin', 'GET', '/api/session.export', { sessionId: 's-bob' }), true);
-  assert.equal(allowed('admin', 'GET', '/api/changes.summary', { sessionId: 'missing' }), true);
-  assert.equal(allowed('admin', 'GET', '/api/session.export', {}), true);
+  assert.equal(allowed('admin', 'GET', '/api/session.export', { sessionId: 's-admin' }), true);
+  assert.equal(allowed('admin', 'GET', '/api/session.export', { sessionId: 's-bob' }), false);
+  assert.equal(allowed('admin', 'GET', '/api/changes.summary', { sessionId: 'missing' }), false);
+  assert.equal(allowed('admin', 'GET', '/api/session.export', {}), false);
 
   // 精确 fetch 路由查表
   core.setConnection({
@@ -645,6 +737,16 @@ test('filesystem paths and exact routes are scoped to the owner', async (t) => {
   assert.equal(roots.includes(canonicalizeTarget(wsAlicePath)), true);
   assert.equal(roots.includes(canonicalizeTarget(aliceRoot)), true);
   assert.equal(core.allowedRoots('alice', true).includes(canonicalizeTarget(attachmentsDir)), true);
+
+  // 个人目录本身被替换为外部软链时不视为允许根
+  const malloryRoot = personalWorkspaceDir('mallory', baseDir);
+  symlinkSync(attachmentsDir, malloryRoot);
+  assert.equal(
+    core.personalRoot('mallory'),
+    path.join(canonicalizeTarget(baseDir), safeUserDirName('mallory'))
+  );
+  assert.equal(core.isPathAllowedForUser('mallory', path.join(attachmentsDir, 'x')), false);
+  assert.equal(core.isPathAllowedForUser('mallory', path.join(malloryRoot, 'x')), false);
 });
 
 // ── 归属记录、历史认领与令牌 ───────────────────────────────────────
@@ -841,6 +943,46 @@ function receiverFor(username: string): Receiver {
     ctx: {
       invocation: { peer: { principal: { kind: 'inloe', username } } },
     },
+  };
+}
+
+function directoryListingFor(target: string) {
+  const crumbs: Array<{ name: string; path: string; hidden: boolean }> = [];
+  let current = target;
+  for (;;) {
+    const parent = path.dirname(current);
+    crumbs.unshift({
+      name: parent === current ? current : path.basename(current),
+      path: current,
+      hidden: false,
+    });
+    if (parent === current) break;
+    current = parent;
+  }
+  const entries: Array<{ name: string; path: string; hidden: boolean }> = [];
+  for (const entry of readdirSync(target, { withFileTypes: true })) {
+    let enterable = entry.isDirectory();
+    if (!enterable && entry.isSymbolicLink()) {
+      try {
+        enterable = statSync(path.join(target, entry.name)).isDirectory();
+      } catch {
+        enterable = false;
+      }
+    }
+    if (!enterable) continue;
+    entries.push({
+      name: entry.name,
+      path: path.join(target, entry.name),
+      hidden: entry.name.startsWith('.'),
+    });
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    path: target,
+    home: '/host-home',
+    crumbs,
+    entries,
+    truncated: false,
   };
 }
 
@@ -1085,6 +1227,22 @@ async function createInstallHarness(options: {
       };
     },
   };
+  const directoryPickerCalls: Array<{ method: 'list' | 'createDirectory'; path?: string; name?: string }> = [];
+  const directoryPickerController = {
+    async list(target?: string, _signal?: AbortSignal) {
+      directoryPickerCalls.push({ method: 'list', path: target });
+      if (typeof target !== 'string') {
+        throw new Error('list requires a concrete path');
+      }
+      return directoryListingFor(target);
+    },
+    async createDirectory(target: string, name: string) {
+      directoryPickerCalls.push({ method: 'createDirectory', path: target, name });
+      const created = path.join(target, name);
+      mkdirSync(created);
+      return created;
+    },
+  };
   const renderCalls: Array<{ html: string; peer: unknown }> = [];
   const webServer = {
     renderIndex(html: string, peer: unknown) {
@@ -1099,6 +1257,7 @@ async function createInstallHarness(options: {
   parts.services.typertGateway = gateway;
   parts.services.sessionController = sessionController;
   parts.services.workspaceController = workspaceController;
+  parts.services.directoryPickerController = directoryPickerController;
   parts.services.workspaceRegistry = registry;
   parts.services.webServer = webServer;
 
@@ -1144,6 +1303,8 @@ async function createInstallHarness(options: {
     workspaceController,
     workspaceCreateCalls,
     workspaceInitializeCalls,
+    directoryPickerController,
+    directoryPickerCalls,
     webServer,
     renderCalls,
     browserPeer,
@@ -1239,11 +1400,12 @@ test('connection admission routes each Inloe user to their own peer', async (t) 
   assert.notEqual(alicePeer, harness.browserPeer);
   assert.equal(admit(apiReq(alice.cookie, 'GET', '/api/inloe/context')).peer, alicePeer);
 
-  // 管理员保持 owner Peer（不受隔离影响）
-  assert.equal(
-    admit(apiReq(admin.cookie, 'POST', '/api/remote.mux')).peer,
-    harness.browserPeer
-  );
+  // 管理员同样拿到隔离 Peer，只访问自有资源
+  const adminAdmission = admit(apiReq(admin.cookie, 'POST', '/api/remote.mux'));
+  assert.equal(adminAdmission.rejection, undefined);
+  const adminPeer = adminAdmission.peer as { principal: unknown; id: string };
+  assert.deepEqual(adminPeer.principal, { kind: 'inloe', username: 'admin' });
+  assert.notEqual(adminPeer, harness.browserPeer);
 
   // 无会话/被销毁的连接一律拒绝
   assert.equal(admit(apiReq(undefined, 'GET', '/api/inloe/context')).rejection, 401);
@@ -1273,8 +1435,16 @@ test('connection admission routes each Inloe user to their own peer', async (t) 
     403
   );
   assert.equal(
-    admit(apiReq(admin.cookie, 'GET', '/api/session.export?sessionId=s-anything')).peer,
+    admit(apiReq(admin.cookie, 'GET', '/api/session.export?sessionId=s-admin')).peer,
     harness.browserPeer
+  );
+  assert.equal(
+    admit(apiReq(admin.cookie, 'GET', '/api/session.export?sessionId=s-alice')).rejection,
+    403
+  );
+  assert.equal(
+    admit(apiReq(admin.cookie, 'GET', '/api/session.export?sessionId=s-anything')).rejection,
+    403
   );
 
   // 非 /api 路径保持原样
@@ -1405,8 +1575,18 @@ test('session and workspace controllers record ownership and refuse cross-user a
       isRecord(error.details) && error.details.reason === 'session-not-allowed'
   );
 
-  // 管理员：可使用未登记工作区/会话并自动认领
+  // 管理员：可使用未登记工作区/会话并自动认领，但仍不能访问他人资源
   const admin = receiverFor('admin');
+  await assert.rejects(
+    sessionController.create.call(admin, { workspaceId: 'ws-alice' }) as Promise<unknown>,
+    (error: Error & { details?: unknown }) =>
+      isRecord(error.details) && error.details.reason === 'workspace-not-allowed'
+  );
+  await assert.rejects(
+    sessionController.create.call(admin, { cwd: path.join(dir, 'projects', 'alice') }) as Promise<unknown>,
+    (error: Error & { details?: unknown }) =>
+      isRecord(error.details) && error.details.reason === 'workspace-path-not-allowed'
+  );
   const adminCreated = (await sessionController.create.call(admin, {
     workspaceId: 'ws-legacy',
     sessionId: 's-unowned',
@@ -1448,13 +1628,20 @@ test('session and workspace controllers record ownership and refuse cross-user a
   assert.equal(createdWs.created, true);
   assert.equal(ownership.ownerOfWorkspace(createdWs.workspace.workspaceId), 'alice');
 
-  // 管理员可采纳未登记的历史工作区
+  // 管理员可采纳未登记的历史工作区，但不能抢占他人工作区
+  await assert.rejects(
+    workspaceController.create.call(admin, {
+      path: path.join(dir, 'projects', 'alice'),
+    }) as Promise<unknown>,
+    (error: Error & { details?: unknown }) =>
+      isRecord(error.details) && error.details.reason === 'workspace-not-allowed'
+  );
   const adopted = (await workspaceController.create.call(admin, {
     path: path.join(dir, 'projects', 'legacy'),
   })) as { workspace: { workspaceId: string } };
   assert.equal(ownership.ownerOfWorkspace(adopted.workspace.workspaceId), 'admin');
 
-  // 初始工作区：普通用户拿到自有工作区视图，管理员走原生并认领
+  // 初始工作区：普通用户与管理员都拿到各自的工作区视图
   const initialized = (await workspaceController.initializeDefault.call(
     alice
   )) as { workspace: Record<string, unknown> };
@@ -1466,11 +1653,138 @@ test('session and workspace controllers record ownership and refuse cross-user a
   assert.deepEqual(initialized.workspace.sessionIds, ['s-alice']);
 
   const adminInit = (await workspaceController.initializeDefault.call(admin)) as {
-    workspace: { workspaceId: string };
+    workspace: { workspaceId: string; sessionIds: string[] };
   };
-  assert.equal(harness.workspaceInitializeCalls[0], 1);
   assert.equal(ownership.ownerOfWorkspace(adminInit.workspace.workspaceId), 'admin');
+  assert.ok(adminInit.workspace.sessionIds.includes('s-admin'));
+  assert.equal(
+    adminInit.workspace.sessionIds.every((id) => ownership.ownerOfSession(id) === 'admin'),
+    true
+  );
+  assert.equal(adminInit.workspace.sessionIds.includes('s-alice'), false);
   assert.equal(core.isAdminUser('admin'), true);
+});
+
+test('directory picker browsing and creation are confined to personal root', async (t) => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'inloe-picker-'));
+  const baseDir = path.join(dir, 'personal');
+  const alicePersonal = personalWorkspaceDir('alice', baseDir);
+  const bobPersonal = personalWorkspaceDir('bob', baseDir);
+  const outsideDir = path.join(dir, 'outside');
+  mkdirSync(outsideDir, { recursive: true });
+  mkdirSync(bobPersonal, { recursive: true });
+  mkdirSync(path.join(alicePersonal, 'inside'), { recursive: true });
+  mkdirSync(path.join(outsideDir, 'secret-sub'), { recursive: true });
+  mkdirSync(path.join(alicePersonal, 'apparent-inside'), { recursive: true });
+  symlinkSync(outsideDir, path.join(alicePersonal, 'escape'));
+  symlinkSync(path.join(alicePersonal, 'apparent-inside'), path.join(alicePersonal, 'safe-link'));
+
+  const harness = await createInstallHarness({ dir });
+  t.after(harness.cleanup);
+  issue(harness.sessions, { username: 'admin', permissions: ['admin'] });
+  const alice = receiverFor('alice');
+  const admin = receiverFor('admin');
+  const picker = harness.directoryPickerController;
+  const signal = new AbortController().signal;
+  const denied = (reason: string) => (error: Error & { code?: string; details?: unknown }) =>
+    error.code === 'remote-access/denied' &&
+    isRecord(error.details) &&
+    error.details.reason === reason;
+  const canonicalRoot = canonicalizeTarget(alicePersonal);
+
+  // 默认从个人目录起；面包屑不暴露宿主/上级目录；过滤指向外部的软链
+  const initial = (await picker.list.call(alice, undefined, signal)) as {
+    path: string;
+    home: string;
+    crumbs: Array<{ path: string; hidden: boolean }>;
+    entries: Array<{ name: string; path: string }>;
+  };
+  assert.equal(initial.path, canonicalRoot);
+  assert.equal(initial.home, canonicalRoot);
+  assert.deepEqual(initial.crumbs.map((crumb) => crumb.path), [canonicalRoot]);
+  assert.equal(initial.crumbs.every((crumb) => crumb.hidden === false), true);
+  assert.deepEqual(
+    initial.entries.map((entry) => entry.name),
+    ['apparent-inside', 'inside', 'safe-link']
+  );
+  assert.equal(harness.directoryPickerCalls[0]?.path, canonicalRoot);
+
+  // 个人目录内可继续浏览；越界、软链逃逸与相对路径被拒绝
+  const nestedTarget = canonicalizeTarget(path.join(alicePersonal, 'inside'));
+  const nested = (await picker.list.call(alice, path.join(alicePersonal, 'inside'), signal)) as {
+    path: string;
+    home: string;
+    crumbs: Array<{ path: string }>;
+  };
+  assert.equal(nested.path, nestedTarget);
+  assert.equal(nested.home, canonicalRoot);
+  assert.deepEqual(nested.crumbs.map((crumb) => crumb.path), [canonicalRoot, nestedTarget]);
+
+  const callsBeforeRejected = harness.directoryPickerCalls.length;
+  for (const bad of [
+    baseDir,
+    outsideDir,
+    bobPersonal,
+    path.join(alicePersonal, 'escape'),
+    path.join(alicePersonal, '..', safeUserDirName('bob')),
+    'relative/path',
+    '',
+  ]) {
+    await assert.rejects(picker.list.call(alice, bad, signal), denied('directory-path-not-allowed'), bad);
+  }
+  assert.equal(harness.directoryPickerCalls.length, callsBeforeRejected);
+
+  // createDirectory：个人根内合法，非法名称/越界/软链逃逸被拒
+  const created = (await picker.createDirectory.call(
+    alice,
+    path.join(alicePersonal, 'inside'),
+    'projects'
+  )) as string;
+  assert.equal(created, path.join(nestedTarget, 'projects'));
+  assert.equal(statSync(created).isDirectory(), true);
+
+  const callsBeforeBadCreate = harness.directoryPickerCalls.length;
+  for (const name of ['', ' ', '.', '..', 'a/b', 'a\\b']) {
+    await assert.rejects(
+      picker.createDirectory.call(alice, alicePersonal, name),
+      denied('directory-name-not-allowed'),
+      name
+    );
+  }
+  for (const badPath of [
+    outsideDir,
+    bobPersonal,
+    path.join(alicePersonal, 'escape'),
+    path.join(alicePersonal, '..', safeUserDirName('bob')),
+    'relative/path',
+  ]) {
+    await assert.rejects(
+      picker.createDirectory.call(alice, badPath, 'x'),
+      denied('directory-path-not-allowed'),
+      badPath
+    );
+  }
+  assert.equal(harness.directoryPickerCalls.length, callsBeforeBadCreate);
+
+  // 管理员同样只能浏览/创建个人根内目录
+  const adminRoot = canonicalizeTarget(personalWorkspaceDir('admin', baseDir));
+  const adminList = (await picker.list.call(admin, undefined, signal)) as {
+    path: string;
+    home: string;
+  };
+  assert.equal(adminList.path, adminRoot);
+  assert.equal(adminList.home, adminRoot);
+  await assert.rejects(
+    picker.list.call(admin, outsideDir, signal),
+    denied('directory-path-not-allowed')
+  );
+  await assert.rejects(
+    picker.createDirectory.call(admin, outsideDir, 'admin-made'),
+    denied('directory-path-not-allowed')
+  );
+  const adminCreated = (await picker.createDirectory.call(admin, adminRoot, 'admin-made')) as string;
+  assert.equal(adminCreated, path.join(adminRoot, 'admin-made'));
+  assert.equal(statSync(adminCreated).isDirectory(), true);
 });
 
 test('initializeDefault returns only the owner sessions in the workspace view', async (t) => {
